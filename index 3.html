@@ -1,0 +1,175 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Synthwood</title>
+<meta name="claude:search" content="Synthwood is a two-button rhythm game where you upload an MP3 or M4A and play charts on four difficulties. Tap, hold and hit both notes while dodging bombs, over a pixel-art synthwave landscape of mountains and pine forest.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap">
+<style>
+:root{color-scheme:dark;--ink:#fff3d6;--bg:#0a0726;--pink:#ff4f9a;--cyan:#3ee6e0;--sun:#ffd166}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--ink);font:10px/1.8 "Press Start 2P",monospace;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;image-rendering:pixelated}
+#ui{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:env(safe-area-inset-top) 20px env(safe-area-inset-bottom);text-align:center;background:#0a072699;overflow:auto}
+h1{font-size:clamp(22px,8vw,44px);color:var(--sun);text-shadow:4px 4px 0 var(--pink);margin:0}
+button,label.f{font:inherit;color:var(--ink);background:var(--bg);border:3px solid var(--cyan);padding:12px;width:min(100%,300px);box-sizing:border-box;cursor:pointer}
+label.f{border-color:var(--pink)}button:disabled{opacity:.4}
+#pause{position:fixed;right:10px;top:calc(env(safe-area-inset-top) + 8px);width:auto;padding:8px;display:none}
+p{margin:0;max-width:320px}
+</style></head><body>
+<canvas id="bg"></canvas><canvas id="g"></canvas><canvas id="fx"></canvas>
+<div id="ui"><h1>SYNTHWOOD</h1><p id="msg">Pick a song. Tap left and right. Skip the bombs.</p>
+<label class="f">Upload MP3 / M4A<input id="file" type="file" accept=".mp3,.m4a,audio/mpeg,audio/mp4" hidden></label>
+<button id="resume" hidden>Resume</button><div id="lv" style="display:contents"></div>
+<p>Audio delay <span id="dv">0</span> ms<br><input id="delay" type="range" min="-150" max="300" step="10" value="0"></p>
+<p>Keys: F / J or arrows</p></div>
+<button id="pause">II</button>
+<script>
+const $=id=>document.getElementById(id),bg=$('bg'),cv=$('g'),fx=$('fx'),g=cv.getContext('2d');
+const gl=bg.getContext('webgl'),pg=fx.getContext('webgl');
+let W,H,ac,audio,charts,song='',src,playing=false,paused=false,t0=0,L=0,notes=[],score,combo,best,stat,held=[null,null],flash=[0,0],pop='',popT=0,beats=[],jetT=-9,boomed=false;
+function size(){W=Math.ceil(innerWidth/2);H=Math.ceil(innerHeight/2);for(const c of[bg,cv,fx]){c.width=W;c.height=H}}
+addEventListener('resize',size);size();
+function prog(x,v,f){const p=x.createProgram();for(const[t,s]of[[x.VERTEX_SHADER,v],[x.FRAGMENT_SHADER,f]]){const o=x.createShader(t);x.shaderSource(o,s);x.compileShader(o);x.attachShader(p,o)}x.linkProgram(p);x.useProgram(p);return p}
+const bp=prog(gl,'attribute vec2 p;void main(){gl_Position=vec4(p,0,1);}',`precision mediump float;uniform vec2 r;uniform float t,b,s;
+float h(vec2 p){return fract(sin(dot(mod(p,289.),vec2(12.99,78.23)))*43758.55);}
+float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+1.),f.x),f.y);}
+float fbm(vec2 p){float v=0.,a=.5;for(int i=0;i<4;i++){v+=a*n(p);p*=2.03;a*=.5;}return v;}
+void main(){vec2 uv=gl_FragCoord.xy/r;vec2 p=vec2((uv.x-.5)*r.x/r.y,uv.y);float H=.62,e=uv.y-H;
+vec3 hz=vec3(.95,.38,.5),c=mix(hz,vec3(.27,.12,.46),smoothstep(0.,.14,e));c=mix(c,vec3(.03,.02,.14),smoothstep(.1,.36,e));
+c+=step(.995,h(floor(gl_FragCoord.xy)))*smoothstep(.12,.3,e);
+vec2 q=p-vec2(0,.75);float d=length(q);
+c=mix(c,mix(vec3(1,.25,.55),vec3(1,.88,.35),clamp(q.y*6.+.5,0.,1.)),step(d,.1)*step(0.,sin(q.y*240.)+q.y*25.+.7));
+c+=vec3(1,.3,.5)*.2*exp(-d*9.)*(1.+b);
+vec2 cp=vec2(p.x*5.+t*.05,uv.y*16.);float cl=fbm(cp),lt=fbm(cp+vec2(0,.4));
+c=mix(c,mix(vec3(.2,.1,.36),vec3(1,.6,.68),clamp((cl-lt)*4.+.35,0.,1.)),smoothstep(.48,.75,cl)*smoothstep(.06,.14,e)*smoothstep(.36,.22,e));
+for(int i=0;i<3;i++){float k=float(i),x=p.x*(5.+k)+k*7.3;
+float a=(.2-.045*k)*(.3+min(abs(p.x)*3.,1.));float y=H-.025*k+a*fbm(vec2(x,k*9.));
+if(uv.y<y){float sl=(fbm(vec2(x+.08,k*9.))-fbm(vec2(x-.08,k*9.)))*4.;float rk=fbm(p*70.+k);
+vec3 nm=normalize(vec3(-sl+(rk-.5)*1.5,.7,.6));float li=max(dot(nm,normalize(vec3(-sign(p.x),.6,.5))),0.);
+float sn=step(y-uv.y,.022+.03*(rk-.4))*step(H+.07-.03*k,y);
+vec3 m=mix(vec3(.2,.13,.33)*(.5+rk),vec3(.7,.72,.95),sn)*(.4+li)+sn*pow(li,12.)*.4;
+c=mix(m,hz*.8,.6-k*.24);}}
+if(e<0.){float z=1./(-e+.02);c=mix(vec3(.02,.09,.13),hz*.55,exp(e*22.));
+float gr=max(step(.93,fract(z*.8+t*1.5)),step(.94,fract(p.x*z*1.2)));c+=gr*vec3(.1,.5,.6)*smoothstep(0.,-.2,e);
+c+=vec3(1,.4,.5)*step(.6,n(vec2(p.x*30.,uv.y*300.+t*3.)))*exp(-abs(p.x)*14.)*.25;}
+for(int i=0;i<2;i++){float k=float(i),x=p.x*(34.-k*14.)+k*3.,id=floor(x),f=abs(fract(x)-.5)*2.;
+float base=H-.04-k*.13-abs(p.x)*k*.1,th=(.04+.06*h(vec2(id,k)))*(.6+k)*smoothstep(.04,.25,abs(p.x)-k*.14);
+float y=base+th*(1.-f)-.008*fract((uv.y-base)*70.);
+if(th>.004&&uv.y<y&&uv.y>base-.03-k*.06)c=mix(vec3(.02,.07,.11),hz*.4,.35-k*.3);}
+c+=hz*.18*fbm(vec2(p.x*6.-t*.1,uv.y*30.))*exp(-abs(e+.02)*30.);
+vec2 o=uv-.5;float edge=smoothstep(.25,.55,length(o));
+c+=step(.72,n(vec2(atan(o.y,o.x)*45.,length(o)*5.-t*9.)))*edge*s*.35;
+c=c/(1.+c*.2)*1.15;c=(c-.5)*1.1+.5;c=mix(vec3(dot(c,vec3(.3,.6,.1))),c,1.15);c*=1.-edge*.45;
+gl_FragColor=vec4(c,1);}`);
+gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
+const U=(x,p,n)=>x.getUniformLocation(p,n),ur=U(gl,bp,'r'),ut=U(gl,bp,'t'),ub=U(gl,bp,'b'),us=U(gl,bp,'s');
+// GPU particles: the vertex shader does the motion
+const N=6000,pp=prog(pg,`attribute vec4 a;attribute vec2 l;attribute vec3 k;uniform float t;uniform vec2 r;varying vec4 v;
+void main(){float d=t-l.x,q=d/l.y;vec2 p=a.xy+a.zw*d+vec2(0,110.)*d*d;gl_Position=(q<0.||q>1.)?vec4(2,2,2,1):vec4(p/r*vec2(2,-2)+vec2(-1,1),0,1);gl_PointSize=1.+4.*(1.-q);v=vec4(k,1.-q);}`,
+'precision mediump float;varying vec4 v;void main(){gl_FragColor=v;}');
+pg.bindBuffer(pg.ARRAY_BUFFER,pg.createBuffer());pg.bufferData(pg.ARRAY_BUFFER,N*36,pg.DYNAMIC_DRAW);
+[['a',4,0],['l',2,16],['k',3,24]].forEach(([n,s,o])=>{const i=pg.getAttribLocation(pp,n);pg.enableVertexAttribArray(i);pg.vertexAttribPointer(i,s,pg.FLOAT,false,36,o)});
+pg.enable(pg.BLEND);pg.blendFunc(pg.SRC_ALPHA,pg.ONE);
+let pi=0;const pt=U(pg,pp,'t'),pr=U(pg,pp,'r'),clock=()=>performance.now()/1000;
+function burst(x,y,col,n,sp){while(n--){const a=Math.random()*6.283,v=Math.random()*sp;pg.bufferSubData(pg.ARRAY_BUFFER,pi*36,new Float32Array([x,y,Math.cos(a)*v,Math.sin(a)*v-sp*.4,clock(),.3+Math.random()*.7,...col]));pi=(pi+1)%N}}
+const PINK=[1,.3,.6],CYAN=[.25,.9,.88],FIRE=[1,.55,.1],SMOKE=[.35,.3,.4],COL=['#ff4f9a','#3ee6e0'];
+// ---- analysis ----
+function fft(re,im){const n=re.length;for(let i=1,j=0;i<n;i++){let b=n>>1;for(;j&b;b>>=1)j^=b;j^=b;if(i<j){[re[i],re[j]]=[re[j],re[i]]}}
+for(let s=2;s<=n;s*=2){const a=-6.2831853/s,wr=Math.cos(a),wi=Math.sin(a);for(let i=0;i<n;i+=s){let cr=1,ci=0;for(let j=i;j<i+s/2;j++){const k=j+s/2,x=re[k]*cr-im[k]*ci,y=re[k]*ci+im[k]*cr;re[k]=re[j]-x;im[k]=im[j]-y;re[j]+=x;im[j]+=y;[cr,ci]=[cr*wr-ci*wi,cr*wi+ci*wr]}}}}
+async function analyze(buf){
+const sr=buf.sampleRate,a=buf.getChannelData(0),c=buf.getChannelData(buf.numberOfChannels>1?1:0),n=1024,hop=512,F=Math.floor((a.length-n)/hop),fps=sr/hop;
+const flux=[0,1,2].map(()=>new Float32Array(F)),mid=new Float32Array(F),rms=new Float32Array(F),prev=new Float32Array(512),re=new Float32Array(n),im=new Float32Array(n);
+const cut=[30,180,2500,11000].map(f=>Math.round(f*n/sr));
+for(let f=0;f<F;f++){for(let i=0;i<n;i++){const v=(a[f*hop+i]+c[f*hop+i])/2;re[i]=v*(.5-.5*Math.cos(6.2831853*i/n));im[i]=0;rms[f]+=v*v/n}
+fft(re,im);for(let b=0;b<3;b++)for(let k=cut[b];k<cut[b+1];k++){const m=Math.log1p(10*Math.hypot(re[k],im[k]));flux[b][f]+=Math.max(0,m-prev[k]);prev[k]=m;if(b==1)mid[f]+=m}
+if(f%500==0){$('msg').textContent='Listening to your song… '+Math.round(f/F*100)+'%';await new Promise(r=>setTimeout(r))}}
+const norm=x=>{const o=new Float32Array(F);let sum=0;for(let i=0;i<F;i++){sum+=x[i]-(i>32?x[i-33]:0);o[i]=Math.max(0,x[i]-sum/Math.min(i+1,33))}let q=0;for(const v of o)q+=v*v;q=Math.sqrt(q/F)||1;return o.map(v=>v/q)};
+const bands=flux.map(norm),o=norm(flux[0].map((v,i)=>v+flux[1][i]+flux[2][i]));
+let P=0,top=-1;for(let lag=Math.floor(fps*60/180);lag<=fps*60/70;lag++){let s=0;for(let i=lag;i<F;i++)s+=o[i]*o[i-lag];s*=Math.exp(-.5*(Math.log2(fps*60/lag/120)/.8)**2);if(s>top){top=s;P=lag}}
+const C=new Float32Array(F),B=new Int32Array(F);
+for(let i=0;i<F;i++){let m=0,bj=-1;for(let j=Math.max(0,i-2*P);j<=i-(P>>1);j++){const v=C[j]-100*Math.log((i-j)/P)**2;if(v>m){m=v;bj=j}}C[i]=o[i]+m;B[i]=bj}
+let e=F-1;for(let i=Math.max(0,F-P);i<F;i++)if(C[i]>C[e])e=i;
+const bt=[];for(;e>=0;e=B[e])bt.unshift(e);
+if(bt.length<8)throw Error('short');
+const sec=f=>(f*hop+n/2)/sr,peak=(x,f)=>Math.max(...x.subarray(Math.max(0,f-2),f+3));
+const slots=[];let avg=0;for(const v of rms)avg+=v/F;
+for(let k=0;k<bt.length-1;k++)for(let q=0;q<4;q++){const f=Math.round(bt[k]+(bt[k+1]-bt[k])*q/4),lo=peak(bands[0],f),md=peak(bands[1],f),hi=peak(bands[2],f);
+slots.push({t:sec(f),f,k,q,lo,md,hi,s:(lo+md*1.3+hi*.6)*(q==0?1.3:q==2?1.1:1),loud:Math.sqrt(rms[f]/(avg||1)),beat:sec(bt[k+1])-sec(bt[k])})}
+beats=bt.map(sec);
+// step, notes per beat, min gap, chord chance, bomb every N beats
+return [[4,.55,.4,.07,16],[2,1,.24,.12,12],[1,1.7,.15,.18,8],[1,2.7,.085,.26,5]].map(([step,npb,gap,chord,bomb],lv)=>{
+let pick=[];for(let i=0;i<slots.length;i+=16){const bar=slots.slice(i,i+16),want=Math.round(npb*bar.length/4*Math.min(1.25,bar[0].loud));let got=0;
+for(const x of bar.filter(x=>x.q%step==0&&x.s>.6&&x.loud>.2).sort((a,b)=>b.s-a.s)){if(got>=want)break;if(pick.every(y=>Math.abs(y.t-x.t)>=gap)){pick.push(x);got++}}}
+pick.sort((a,b)=>a.t-b.t);
+const out=[];let l1=0,l2=1,lastHold=0,holdEnd=0,holdLane=0;
+pick.forEach((x,i)=>{let lane=x.lo>x.md+x.hi*.5?0:1;if(lane==l1&&l1==l2)lane^=1;
+if(x.t<holdEnd+gap){if(lv<2)return;lane=holdLane^1}
+const nt={t:x.t,lane,d:0};let after=0,c=0;for(let f=x.f+4;f<Math.min(F,x.f+P);f++){after+=mid[f];c++}
+if(x.t>holdEnd+x.beat&&i-lastHold>=7&&after/c>mid[Math.min(F-1,x.f+2)]*.8){nt.d=x.beat*1.5;holdEnd=x.t+nt.d;holdLane=lane;lastHold=i}
+out.push(nt);l2=l1;l1=lane;
+if(!nt.d&&x.t>holdEnd&&x.q%2==0&&x.s>2&&Math.random()<chord*2)out.push({t:x.t,lane:lane^1,d:0})});
+for(let i=2;i<slots.length;i+=bomb*4){const x=slots[i+1],lane=Math.random()<.5?0:1;if(x&&x.loud>.2&&out.every(y=>y.lane!=lane||x.t<y.t-.32||x.t>y.t+y.d+.32))out.push({t:x.t,lane,d:0,bomb:1})}
+return out.sort((a,b)=>a.t-b.t)})}
+const NAMES=['Easy','Medium','Hard','God mode'],hs=i=>{try{return+localStorage.getItem('sw:'+song+i)||0}catch(e){return 0}};
+function menu(){$('lv').innerHTML='';charts&&charts.forEach((c,i)=>{const b=document.createElement('button');b.textContent=`${NAMES[i]}: ${c.length} notes`+(hs(i)?` (best ${hs(i)})`:'');b.onclick=()=>start(i);$('lv').append(b)})}
+$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;stop();charts=null;menu();
+try{if(navigator.audioSession)navigator.audioSession.type='playback';ac=ac||new(window.AudioContext||webkitAudioContext)();$('msg').textContent='Opening…';
+audio=await ac.decodeAudioData(await f.arrayBuffer());charts=await analyze(audio);song=f.name;$('msg').textContent=`${f.name} is ready, about ${Math.round(60/((beats[beats.length-1]-beats[0])/(beats.length-1)))} BPM.`;menu()}
+catch(x){$('msg').textContent="Couldn't use that file. Try another MP3 or M4A with a clear beat, at least 15 seconds long."}e.target.value=''};
+$('delay').oninput=e=>$('dv').textContent=e.target.value;
+const now=()=>ac.currentTime-t0-(ac.outputLatency||0)-$('delay').value/1000;
+function stop(){if(src){src.onended=null;src.stop();src=null}playing=paused=false;held=[null,null];$('resume').hidden=true;$('pause').style.display='none'}
+function start(i){stop();ac.resume();L=i;notes=charts[i].map(n=>({...n}));score=combo=best=0;stat={Perfect:0,Great:0,Good:0,Miss:0};
+src=ac.createBufferSource();src.buffer=audio;src.connect(ac.destination);t0=ac.currentTime+3;src.start(t0);src.onended=finish;playing=true;$('ui').style.display='none';$('pause').style.display='block'}
+function finish(){const hit=stat.Perfect+stat.Great*.7+stat.Good*.4,all=notes.filter(n=>!n.bomb).length||1,a=hit/all,rank=a>.95?'S':a>.85?'A':a>.7?'B':a>.5?'C':'D';
+if(score>hs(L))try{localStorage.setItem('sw:'+song+L,score)}catch(e){}
+const s=`Rank ${rank}. Score ${score}, max combo ${best}. `+Object.entries(stat).map(x=>x.join(' ')).join(', ');stop();$('ui').style.display='flex';$('msg').textContent=s;menu()}
+$('pause').onclick=()=>{paused=true;ac.suspend();$('ui').style.display='flex';$('resume').hidden=false;$('msg').textContent='Paused';menu()};
+$('resume').onclick=()=>{paused=false;ac.resume();$('ui').style.display='none';$('resume').hidden=true};
+function say(s){pop=s;popT=clock()}
+function add(v){score+=Math.round(v*(1+Math.min(3,Math.floor(combo/20))))}
+const road=()=>Math.min(W*.43,H*.3),lx=(l,p)=>W/2+(l?1:-1)*road()*.5*p,hy=()=>H*.8,py=p=>H*.38+(hy()-H*.38)*p;
+function press(l){if(!playing||paused)return;flash[l]=1;const t=now();
+const n=notes.filter(n=>!n.done&&n.lane==l&&Math.abs(n.t-t)<(n.bomb?.09:.16)).sort((a,b)=>(a.bomb||0)-(b.bomb||0)||Math.abs(a.t-t)-Math.abs(b.t-t))[0];
+if(!n)return;n.done=1;
+if(n.bomb){combo=0;score=Math.max(0,score-500);say('BOOM -500');boomed=clock();burst(lx(l,1),hy(),FIRE,500,190);burst(lx(l,1),hy(),SMOKE,300,60);return}
+const d=Math.abs(n.t-t),j=d<.055?'Perfect':d<.1?'Great':'Good';stat[j]++;combo++;best=Math.max(best,combo);add({Perfect:300,Great:200,Good:100}[j]);say(j);
+burst(lx(l,1),hy(),l?CYAN:PINK,j=='Perfect'?140:60,130);if(n.d)held[l]=n;
+if(combo%25==0)jetT=clock()}
+function release(l){const n=held[l];if(!n)return;held[l]=null;if(now()<n.t+n.d-.18){combo=0;say('Let go early')}else add(200)}
+const ptr={};addEventListener('pointerdown',e=>{if(!playing||paused||e.target.tagName=='BUTTON')return;const l=e.clientX<innerWidth/2?0:1;ptr[e.pointerId]=l;press(l)});
+const up=e=>{const l=ptr[e.pointerId];delete ptr[e.pointerId];if(l!=null&&!Object.values(ptr).includes(l))release(l)};addEventListener('pointerup',up);addEventListener('pointercancel',up);
+const KEY={f:0,j:1,ArrowLeft:0,ArrowRight:1};addEventListener('keydown',e=>{if(e.key in KEY&&!e.repeat)press(KEY[e.key])});addEventListener('keyup',e=>{if(e.key in KEY)release(KEY[e.key])});
+addEventListener('contextmenu',e=>e.preventDefault());document.addEventListener('visibilitychange',()=>{if(document.hidden&&playing&&!paused)$('pause').onclick()});
+function poly(c,pts){g.fillStyle=c;g.beginPath();pts.forEach((p,i)=>i?g.lineTo(...p):g.moveTo(...p));g.fill()}
+function text(s,x,y,sz,c){g.font=sz+'px "Press Start 2P",monospace';g.textAlign='center';g.fillStyle='#14082e';g.fillText(s,x+2,y+2);g.fillStyle=c;g.fillText(s,x,y)}
+function jet(){const q=(clock()-jetT)/2.5;if(q<0||q>1)return;const x=-50+q*(W+100),y=H*.2+Math.sin(q*5)*8,m=g.createLinearGradient(0,y-8,0,y+8);m.addColorStop(0,'#eef');m.addColorStop(.5,'#778');m.addColorStop(1,'#334');
+poly(m,[[x+32,y],[x+14,y-4],[x+2,y-5],[x-14,y-15],[x-13,y-4],[x-22,y-4],[x-30,y-13],[x-29,y+3],[x-12,y+5],[x-18,y+14],[x+6,y+4],[x+22,y+3]]);
+poly('#3ee6e0',[[x+18,y-3],[x+9,y-6],[x+6,y-3]]);g.fillStyle='#ccd';g.fillRect(x-8,y,9,1);g.fillRect(x+3,y+2,5,1);
+burst(x-30,y,FIRE,4,25);burst(x-36,y,SMOKE,2,14);if(q>.5&&q<.53)burst(W*.75,H*.14,Math.random()<.5?PINK:CYAN,80,150)}
+function draw(){requestAnimationFrame(draw);const c=clock(),t=playing?now():c;
+let bi=beats.findIndex(b=>b>t),pulse=playing&&bi>0?Math.exp(-(t-beats[bi-1])*7):0;
+gl.viewport(0,0,W,H);gl.uniform2f(ur,W,H);gl.uniform1f(ut,c%600);gl.uniform1f(ub,pulse);gl.uniform1f(us,playing?Math.min(1,.25+combo/50):.1);gl.drawArrays(gl.TRIANGLES,0,3);
+g.clearRect(0,0,W,H);jet();
+if(playing){const R=road(),far=.18,at=(x,p)=>[W/2+x*R*p,py(p)],K=[2,2.3,2.7,3.1][L];
+g.save();if(c-boomed<.3)g.translate(Math.random()*6-3,Math.random()*6-3);
+poly('#241650e8',[at(-1,far),at(1,far),at(1,1.35),at(-1,1.35)]);
+for(const s of[-1,1])poly(s<0?COL[0]:COL[1],[at(s,far),at(s*1.04,far),at(s*1.04,1.35),at(s,1.35)]);
+for(const b of beats){const z=1+(b-t)*K;if(z>.75&&z<6){g.fillStyle='#ffffff55';g.fillRect(W/2-R/z,py(1/z),2*R/z,Math.max(1,2/z))}}
+for(const l of[0,1]){const x=lx(l,1),w=R*.8;g.fillStyle=COL[l]+(flash[l]>.1||held[l]?'aa':'33');g.fillRect(x-w/2,hy()-10,w,20);g.strokeStyle=COL[l];g.lineWidth=2;g.strokeRect(x-w/2,hy()-10,w,20);flash[l]*=.85;
+text(l?'RIGHT':'LEFT',x,hy()+28,8,COL[l])}
+for(let i=notes.length-1;i>=0;i--){const n=notes[i],on=held[n.lane]==n;
+if(!n.done&&t>n.t+.16){n.done=1;if(!n.bomb){stat.Miss++;combo=0;say('Miss');n.miss=1}}
+if(on){if(t>=n.t+n.d){held[n.lane]=null;add(300);say('Held!')}else burst(lx(n.lane,1),hy(),n.lane?CYAN:PINK,3,90)}
+const z=on?1:1+(n.t-t)*K,ze=Math.min(6,1+(n.t+n.d-t)*K);if(z>6||(n.done&&!on&&!n.miss)||(z<.75&&!on))continue;
+const p=1/Math.max(z,.75),x=lx(n.lane,p),y=py(p),w=R*.7*p,h=w*.3;
+if(n.d&&ze>z){const p2=1/ze,x2=lx(n.lane,p2);poly(COL[n.lane]+'99',[[x-w*.25,y],[x+w*.25,y],[x2+R*.17*p2,py(p2)],[x2-R*.17*p2,py(p2)]])}
+if(n.bomb){g.fillStyle='#ff3030';for(let a=0;a<8;a++){const u=a*.785+c*3;poly('#ff3030',[[x+Math.cos(u)*w*.45,y+Math.sin(u)*w*.45],[x+Math.cos(u+.4)*w*.25,y+Math.sin(u+.4)*w*.25],[x+Math.cos(u-.4)*w*.25,y+Math.sin(u-.4)*w*.25]])}
+g.fillStyle='#08040f';g.beginPath();g.arc(x,y,w*.28,0,7);g.fill();text('X',x,y+w*.12,Math.max(6,w*.25|0),'#ff6060')}
+else{g.fillStyle=COL[n.lane]+'44';g.fillRect(x-w/2,y-h*1.4,w,h);g.fillStyle='#14082e';g.fillRect(x-w/2,y-h/2,w,h+3*p);g.fillStyle=COL[n.lane];g.fillRect(x-w/2,y-h/2,w,h);
+poly('#fff3d6',[[x,y-h*.4],[x+w*.14,y],[x,y+h*.4],[x-w*.14,y]])}}
+g.restore();
+g.fillStyle='#14082e';g.fillRect(16,40,W-32,6);g.fillStyle='#ffd166';g.fillRect(16,40,(W-32)*Math.max(0,Math.min(1,t/audio.duration)),6);
+text(NAMES[L],W/2,30,8,'#3ee6e0');text(score,W/2,64,14,'#fff3d6');if(combo>1)text('COMBO '+combo,W/2,80,8,'#ffd166');
+if(c-popT<.5)text(pop,W/2,H*.66,10,'#ffd166');if(t<0)text(Math.ceil(-t),W/2,H*.55,32,'#ffd166')}
+pg.viewport(0,0,W,H);pg.clear(pg.COLOR_BUFFER_BIT);pg.uniform1f(pt,clock());pg.uniform2f(pr,W,H);pg.drawArrays(pg.POINTS,0,N)}
+draw();
+</script></body></html>
